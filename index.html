@@ -63,6 +63,7 @@
   #btnBrake{right:116px;bottom:22px;width:70px;height:70px;font-size:14px;background:linear-gradient(#d9614a,#a33322)}
   #btnLeft{left:20px;bottom:22px;width:70px;height:70px;font-size:24px;background:linear-gradient(#4b6f8f,#2b4258)}
   #btnRight{left:100px;bottom:22px;width:70px;height:70px;font-size:24px;background:linear-gradient(#4b6f8f,#2b4258)}
+  #btnRev{right:18px;bottom:120px;width:88px;height:54px;font-size:14px;background:linear-gradient(#8a7a9c,#4b3f5c)}
   #btnAct{left:50%;transform:translateX(-50%);bottom:26px;padding:12px 26px;border-radius:14px;font-size:15px;
     background:linear-gradient(#f0c04a,#c48a1c);color:#3a2404;opacity:0;transition:opacity .2s}
   #btnAct.on{opacity:1}
@@ -81,6 +82,7 @@
     #btnGas{width:96px;height:96px;bottom:30px}
     #btnBrake{right:122px;width:76px;height:76px;bottom:30px}
     #btnLeft,#btnRight{width:74px;height:74px;bottom:30px}
+    #btnRev{width:96px;height:58px;bottom:134px}
     #btnRight{left:104px}
     #arrowWrap{top:104px;width:56px;height:56px}
     #arrow{width:40px;height:40px}
@@ -113,6 +115,7 @@
   <div id="distLbl">—</div>
 
   <div id="speedo" class="panel"><b id="speedVal">0</b><span>كم/س</span></div>
+  <button id="btnRev" class="btn">رجوع</button>
   <button id="btnGas" class="btn">بنزين</button>
   <button id="btnBrake" class="btn">فرامل</button>
   <button id="btnLeft" class="btn">◀</button>
@@ -1062,6 +1065,12 @@ async function loadRider() {
   };
 }
 
+function bonesOf(root) {
+  const out = {};
+  root.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.bones.forEach((b) => { out[b.name] = b; }); });
+  return out;
+}
+
 function spawnRider(assets, { x = 0, y = 0, z = 0, yaw = 0, mode = 'walk', phase = 0.5 } = {}) {
   const root = new THREE.Group();
   const inner = skeletonClone(assets.scene);
@@ -1089,6 +1098,19 @@ function spawnRider(assets, { x = 0, y = 0, z = 0, yaw = 0, mode = 'walk', phase
   const walkA = mixer.clipAction(walkClip); walkA.play();
   const driveA = mixer.clipAction(driveClip); driveA.play();
   driveA.paused = true; driveA.time = phase * driveClip.duration;
+  // fitted to this bike: legs straddle the tank, hands on the grips
+  const poses = [
+    ['LeftUpLeg', 'z', 0.12], ['RightUpLeg', 'z', -0.12],
+    ['LeftLeg', 'x', 0.12], ['RightLeg', 'x', 0.12],
+    ['LeftArm', 'z', -0.3], ['RightArm', 'z', 0.3],
+  ].map(([n, ax, a]) => {
+    const key = Object.keys(bonesOf(inner)).find((k) => bare(k) === n);
+    return key ? { bone: bonesOf(inner)[key], q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(ax === 'x' ? 1 : 0, ax === 'y' ? 1 : 0, ax === 'z' ? 1 : 0), a) } : null;
+  }).filter(Boolean);
+  const baseQ = new Map();
+  const snapBase = () => { for (const p of poses) baseQ.set(p.bone, p.bone.quaternion.clone()); };
+  const applyPose = () => { for (const p of poses) { const b = baseQ.get(p.bone); if (b) p.bone.quaternion.copy(b).multiply(p.q); } };
+
   const setMode = (m) => {
     const walking = m === 'walk';
     walkA.setEffectiveWeight(walking ? 1 : 0);
@@ -1096,13 +1118,14 @@ function spawnRider(assets, { x = 0, y = 0, z = 0, yaw = 0, mode = 'walk', phase
   };
   setMode(mode);
   mixer.update(0);
+  if (mode === 'drive') { snapBase(); applyPose(); }
 
   return {
     root, inner, mixer, mode,
     setMode,
     setPos(nx, ny, nz) { root.position.set(nx, ny, nz); },
     setYaw(a) { root.rotation.y = a; },
-    update(dt) { mixer.update(dt); },
+    update(dt) { mixer.update(dt); if (mode !== 'walk') applyPose(); },
   };
 }
 
@@ -1144,8 +1167,7 @@ async function createBike(models, riderAssets) {
   g.add(headLight);
 
   // rider sitting on the seat
-  const rider = spawnRider(riderAssets, { x: 0, y: -0.04, z: -0.05, yaw: 0, mode: 'drive' });
-  rider.root.scale.setScalar(0.86);
+  const rider = spawnRider(riderAssets, { x: 0, y: -0.04, z: -0.18, yaw: 0, mode: 'drive' });
   g.add(rider.root);
 
   return {
@@ -1568,7 +1590,7 @@ const camera = new THREE.PerspectiveCamera(66, innerWidth / innerHeight, 0.3, 80
 const S = {
   x: 0, z: 0, heading: 0, speed: 0, steer: 0,
   throttle: false, brake: false, left: false, right: false,
-  running: false, fps: 0, frames: 0, acc: 0,
+  running: false, reverse: false, fps: 0, frames: 0, acc: 0,
   money: 0, delivered: 0, stars: [],
   order: null, stage: 'idle', stageT: 0, paused: false,
 };
@@ -1689,8 +1711,10 @@ function updateBike(dt) {
   let a = 0;
   if (S.throttle) a += 8.5 * (1 - S.speed / 20);
   if (S.brake) a -= 15;
-  a -= S.speed * 0.05 + 0.6;
-  S.speed = Math.max(0, Math.min(20, S.speed + a * dt));
+  if (S.reverse) a -= 4.5;                    // creep backwards, capped at walking pace
+  a -= S.speed * 0.05 + (S.reverse ? 0.15 : 0.6);
+  S.speed = Math.min(20, S.speed + a * dt);
+  if (S.speed < 0) S.speed = Math.max(S.reverse ? -3 : 0, S.speed);
 
   const steerInput = (S.right ? 1 : 0) - (S.left ? 1 : 0);   // right button turns right
   S.steer += (steerInput - S.steer) * Math.min(1, dt * 9);
@@ -1915,6 +1939,7 @@ function hold(el, on, off) {
 }
 hold($('btnGas'), () => S.throttle = true, () => S.throttle = false);
 hold($('btnBrake'), () => S.brake = true, () => S.brake = false);
+hold($('btnRev'), () => S.reverse = true, () => S.reverse = false);
 hold($('btnLeft'), () => S.left = true, () => S.left = false);
 hold($('btnRight'), () => S.right = true, () => S.right = false);
 $('btnAct').addEventListener('pointerdown', (e) => { e.preventDefault(); doAction(); });

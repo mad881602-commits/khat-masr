@@ -50,6 +50,8 @@
   #speedo span{font-size:9px;color:#c2a87f;display:block;margin-top:-3px}
 
   /* destination arrow */
+  #minimap{position:absolute;top:44px;left:10px;width:116px;height:116px;border-radius:50%;
+    pointer-events:auto;touch-action:none;filter:drop-shadow(0 4px 12px rgba(0,0,0,.45))}
   #arrowWrap{position:absolute;top:96px;right:14px;width:64px;height:64px;border-radius:50%;
     background:rgba(24,15,7,.6);border:1px solid rgba(255,196,120,.3);display:flex;align-items:center;justify-content:center}
   #arrow{width:46px;height:46px;transform-origin:50% 50%;transition:transform .08s linear}
@@ -87,6 +89,7 @@
   #rotate span{font-size:14px;color:#d8c6a8;max-width:320px;line-height:1.8}
 
   @media (orientation:portrait){
+    #minimap{top:104px;left:12px;width:118px;height:118px}
     #rotate{display:flex}
   }
 
@@ -104,6 +107,7 @@
     #order .lbl{font-size:9px}
     #order .big{font-size:clamp(12px,3vh,16px)}
     #order .sub{font-size:10px}
+    #minimap{top:38px;left:6px;width:104px;height:104px}
     #arrowWrap{top:50%;right:10px;width:52px;height:52px;transform:translateY(-50%)}
     #arrow{width:36px;height:36px}
     #distLbl{top:calc(50% + 32px);right:10px;width:52px;font-size:10px}
@@ -147,6 +151,7 @@
     <div class="sub" id="destSub">—</div>
     <div id="timerWrap"><div id="timerBar"></div></div>
   </div>
+  <canvas id="minimap" width="120" height="120"></canvas>
   <div id="arrowWrap"><svg id="arrow" viewBox="0 0 40 40"><path d="M20 3 L32 32 L20 25 L8 32 Z" fill="#ffcf6a" stroke="#5c3a10" stroke-width="1.6"/></svg></div>
   <div id="distLbl">—</div>
 
@@ -1668,6 +1673,186 @@ function buildRestaurant(scene, materials, atlas, path, s, r) {
 }
 
 
+// ===== delivery/src/minimap.js =====
+// Round minimap: the ring road, the places on it, the rider, and a tap-to-mark waypoint.
+function createMinimap({ canvas, world, S, onPick }) {
+  const ctx = canvas.getContext('2d');
+  let css = 120;
+
+  function resize() {
+    const r = canvas.getBoundingClientRect();
+    css = Math.max(84, Math.round(r.width || 120));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(css * dpr);
+    canvas.height = Math.round(css * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resize();
+
+  const c0 = () => css / 2;
+  const sc = () => (css / 2) * 0.88 / Math.max(world.path.W + 14, world.path.H + 14);
+  const mx = (x) => c0() + x * sc();
+  const mz = (z) => c0() + z * sc();
+
+  const pois = [];
+  for (const r of world.restaurants) {
+    const p = r.padPos || r.pad.position;
+    pois.push({ kind: 'rest', x: p.x, z: p.z, label: r.name, ref: r });
+  }
+  for (const a of world.addresses || []) pois.push({ kind: 'addr', x: a.pos.x, z: a.pos.z, label: a.label, ref: a });
+
+  const pts = [];
+  for (let s = 0; s <= world.path.length; s += 6) { const p = world.path.at(s, {}); pts.push([p.x, p.z]); }
+
+  let t = 0;
+  function draw() {
+    const R = c0();
+    ctx.clearRect(0, 0, css, css);
+    ctx.save();
+    ctx.beginPath(); ctx.arc(R, R, R - 1, 0, Math.PI * 2); ctx.clip();
+    ctx.fillStyle = 'rgba(16,10,5,.84)'; ctx.fillRect(0, 0, css, css);
+
+    // the ring road
+    ctx.strokeStyle = 'rgba(255,208,140,.5)';
+    ctx.lineWidth = Math.max(3, css * 0.06);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const X = mx(pts[i][0]), Z = mz(pts[i][1]);
+      if (i) ctx.lineTo(X, Z); else ctx.moveTo(X, Z);
+    }
+    ctx.closePath(); ctx.stroke();
+
+    // places
+    for (const p of pois) {
+      const X = mx(p.x), Z = mz(p.z);
+      ctx.beginPath();
+      ctx.arc(X, Z, p.kind === 'rest' ? css * 0.045 : css * 0.032, 0, Math.PI * 2);
+      ctx.fillStyle = p.kind === 'rest' ? '#7fd39a' : '#cfd8e8';
+      ctx.fill();
+    }
+
+    // the current order target
+    const o = S.order;
+    if (o && o.target) {
+      const X = mx(o.target.x), Z = mz(o.target.z);
+      const pulse = 1 + 0.25 * Math.sin(t * 4);
+      ctx.beginPath(); ctx.arc(X, Z, css * 0.07 * pulse, 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffcf6a'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(X, Z, css * 0.028, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffcf6a'; ctx.fill();
+    }
+
+    // waypoint picked on the map
+    if (S.waypoint) {
+      const X = mx(S.waypoint.x), Z = mz(S.waypoint.z);
+      ctx.beginPath(); ctx.arc(X, Z, css * 0.085, 0, Math.PI * 2);
+      ctx.strokeStyle = '#6fc6ff'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(X - 4, Z); ctx.lineTo(X + 4, Z); ctx.moveTo(X, Z - 4); ctx.lineTo(X, Z + 4);
+      ctx.strokeStyle = '#6fc6ff'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+
+    // the rider
+    const px = mx(S.x), pz = mz(S.z);
+    ctx.save();
+    ctx.translate(px, pz); ctx.rotate(S.heading);
+    ctx.beginPath();
+    const h = css * 0.062;
+    ctx.moveTo(0, -h); ctx.lineTo(h * 0.7, h * 0.8); ctx.lineTo(0, h * 0.35); ctx.lineTo(-h * 0.7, h * 0.8);
+    ctx.closePath();
+    ctx.fillStyle = '#fff3dc'; ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+
+    // rim
+    ctx.beginPath(); ctx.arc(R, R, R - 1.5, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,196,120,.55)'; ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    let best = null, bd = 1e9;
+    for (const p of pois) {
+      const d = Math.hypot(mx(p.x) - x, mz(p.z) - y);
+      if (d < bd) { bd = d; best = p; }
+    }
+    if (best && bd < Math.max(16, css * 0.17)) {
+      S.waypoint = { x: best.x, z: best.z, label: best.label };
+      if (onPick) onPick(best);
+    } else {
+      S.waypoint = null;
+      if (onPick) onPick(null);
+    }
+  }, { passive: false });
+
+  let acc = 0;
+  return {
+    resize,
+    update(dt) {
+      t += dt; acc += dt;
+      if (acc < 0.09) return;
+      acc = 0;
+      draw();
+    },
+  };
+}
+
+
+// ===== delivery/src/sound.js =====
+// Engine and brake sound, synthesised so the page stays light.
+function createEngineSound() {
+  let ac = null, master, engGain, oscA, oscB, filt, brakeGain;
+
+  function start() {
+    try {
+      if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      ac = new AC();
+      master = ac.createGain(); master.gain.value = 0.85; master.connect(ac.destination);
+
+      filt = ac.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = 620; filt.Q.value = 4;
+      engGain = ac.createGain(); engGain.gain.value = 0;
+      oscA = ac.createOscillator(); oscA.type = 'sawtooth'; oscA.frequency.value = 46;
+      oscB = ac.createOscillator(); oscB.type = 'square'; oscB.frequency.value = 23;
+      const gB = ac.createGain(); gB.gain.value = 0.4;
+      oscA.connect(filt); oscB.connect(gB); gB.connect(filt);
+      filt.connect(engGain); engGain.connect(master);
+      oscA.start(); oscB.start();
+
+      const buf = ac.createBuffer(1, Math.floor(ac.sampleRate * 1.2), ac.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * 0.5;
+      const noise = ac.createBufferSource(); noise.buffer = buf; noise.loop = true;
+      const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2700; bp.Q.value = 5;
+      brakeGain = ac.createGain(); brakeGain.gain.value = 0;
+      noise.connect(bp); bp.connect(brakeGain); brakeGain.connect(master);
+      noise.start();
+    } catch (e) { ac = null; }
+  }
+
+  function update(dt, S) {
+    if (!ac || ac.state !== 'running') return;
+    const sp = Math.abs(S.speed);
+    const now = ac.currentTime;
+    const rev = S.reverse ? 0.6 : 0;
+    const load = Math.min(1, sp / 18);
+    engGain.gain.setTargetAtTime(0.028 + load * 0.07 + (S.throttle ? 0.032 : 0) + rev * 0.012, now, 0.12);
+    const f = 40 + sp * 5.4 + (S.throttle ? 15 : 0) + rev * 6;
+    oscA.frequency.setTargetAtTime(f, now, 0.08);
+    oscB.frequency.setTargetAtTime(f * 0.5, now, 0.08);
+    filt.frequency.setTargetAtTime(480 + sp * 58 + (S.throttle ? 220 : 0), now, 0.1);
+    const braking = (S.brake || (S.reverse && sp > 0.5)) && sp > 0.6;
+    brakeGain.gain.setTargetAtTime(braking ? 0.045 : 0, now, 0.06);
+  }
+
+  return { start, update, get ready() { return !!ac; } };
+}
+
+
 // ===== delivery/src/game.js =====
 
 const $ = (id) => document.getElementById(id);
@@ -1686,6 +1871,8 @@ $('app').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(66, innerWidth / innerHeight, 0.3, 800);
 
+let minimap = null;
+const engineSound = createEngineSound();
 const S = {
   x: 0, z: 0, heading: 0, speed: 0, steer: 0,
   throttle: false, brake: false, left: false, right: false,
@@ -1710,7 +1897,15 @@ let arVoice = null;
 function pickVoice() {
   if (!('speechSynthesis' in window)) return;
   const vs = speechSynthesis.getVoices();
-  arVoice = vs.find((v) => /ar[-_]EG/i.test(v.lang)) || vs.find((v) => /^ar/i.test(v.lang)) || null;
+  const ar = vs.filter((v) => /^ar/i.test(v.lang));
+  const female = /female|hoda|laila|sana|salma|zariyah|amany|hala|nour|mona|سلمى|هدى/i;
+  const male = /male|maged|naayf|hamed|omar|ali|khalid|majed|shakir|tarik|راجل/i;
+  const eg = ar.filter((v) => /ar[-_]EG/i.test(v.lang));
+  arVoice = eg.find((v) => male.test(v.name) && !female.test(v.name))
+    || ar.find((v) => male.test(v.name) && !female.test(v.name))
+    || eg.find((v) => !female.test(v.name))
+    || ar.find((v) => !female.test(v.name))
+    || eg[0] || ar[0] || null;
 }
 if ('speechSynthesis' in window) {
   pickVoice();
@@ -1730,7 +1925,7 @@ function say(key, opts = {}) {
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'ar-EG';
     if (arVoice) u.voice = arVoice;
-    u.rate = 1.02; u.pitch = 1.0;
+    u.rate = 0.96; u.pitch = 0.72;   // a man's voice, Egyptian delivery-rider tone
     speechSynthesis.speak(u);
   } catch (e) { /* text still shows */ }
 }
@@ -1740,6 +1935,7 @@ function toast(msg, dur = 1.8) { $('toast').textContent = msg; $('toast').classL
 // ---------------------------------------------------------------- init
 async function init() {
   world = await buildWorld(scene, renderer);
+  minimap = createMinimap({ canvas: $('minimap'), world, S });
   models = await loadCharacters();
   riderAssets = await loadRider();
   bike = await createBike(models, riderAssets);
@@ -1821,16 +2017,22 @@ function updateBike(dt) {
   S.heading += S.steer * 1.75 * grip * dt;
 
   const f = forward();
+  const px = S.x, pz = S.z;               // where we were, before moving
   S.x += f.x * S.speed * dt;
   S.z += f.z * S.speed * dt;
 
-  // stay on the road: ring corridor or the cross street
-  const n = world.path.nearest(S.x, S.z);
+  // stay on the road: the kerb is a wall, never a teleport to somewhere else
   const onCross = Math.abs(S.z) < 8.6 && Math.abs(S.x) < world.path.W + 30;
-  if (!onCross && Math.abs(n.lat) > 10.1) {
-    const q = world.path.offset(n.s, Math.sign(n.lat) * 10.1, 0);
-    S.x = q.x; S.z = q.z;
-    S.speed *= 0.55;
+  if (!onCross) {
+    const n = world.path.nearest(S.x, S.z);
+    if (Math.abs(n.lat) > 10.1) {
+      const wasOn = Math.abs(world.path.nearest(px, pz).lat) <= 10.1;
+      if (wasOn) { S.x = px; S.z = pz; S.speed *= 0.4; }        // hit the kerb, stay put
+      else {                                                     // already outside: ease back in
+        const q = world.path.offset(n.s, Math.sign(n.lat) * (Math.abs(n.lat) - 0.35), 0);
+        S.x = q.x; S.z = q.z; S.speed *= 0.9;
+      }
+    }
   }
   // wheels: roll with speed, front wheel follows the bars
   if (bike.wheels) {
@@ -1980,8 +2182,9 @@ function updateOrderHud() {
   const t = Math.max(0, Math.round(o.timeLeft));
   $('order').querySelector('.lbl').textContent = `الأوردر · ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
   // arrow + distance
-  if (o.target) {
-    const dx = o.target.x - S.x, dz = o.target.z - S.z;
+  const aim = S.waypoint || o.target;
+  if (aim) {
+    const dx = aim.x - S.x, dz = aim.z - S.z;
     const ang = faceYaw(dx, dz);
     let d = ang - S.heading;
     while (d > Math.PI) d -= Math.PI * 2;
@@ -2001,6 +2204,8 @@ function loop(now) {
   if (S.running && !S.paused) {
     updateBike(dt);
     updateOrder(dt);
+    if (minimap) minimap.update(dt);
+    engineSound.update(dt, S);
   } else {
     placeBike();
     if (!S.frozenCam) {
@@ -2075,6 +2280,7 @@ async function goLandscape() {
 $('startBtn').addEventListener('pointerdown', (e) => {
   e.preventDefault();
   goLandscape();
+  engineSound.start();
   $('start').classList.add('gone');
   $('hud').classList.add('on');
   S.running = true;
@@ -2086,6 +2292,7 @@ $('startBtn').addEventListener('pointerdown', (e) => {
 window.__game = {
   ready: false,
   start() {
+    engineSound.start();
     $('start').classList.add('gone');
     $('hud').classList.add('on');
     S.running = true;

@@ -77,21 +77,57 @@
     font-weight:700;color:#ffe3a8;text-shadow:0 2px 10px #000;opacity:0;transition:opacity .3s}
   #toast.on{opacity:1}
 
+  /* ---------- rotate prompt (portrait) ---------- */
+  #rotate{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+    background:radial-gradient(circle at 50% 40%,#2b1c0e,#100a05 75%);z-index:60;text-align:center;padding:28px}
+  #rotate .ph{width:70px;height:120px;border:3px solid #ffd79a;border-radius:14px;position:relative;animation:tip 1.8s ease-in-out infinite}
+  #rotate .ph:after{content:'';position:absolute;left:50%;bottom:7px;width:26px;height:3px;margin-left:-13px;border-radius:2px;background:#ffd79a}
+  @keyframes tip{0%,100%{transform:rotate(0deg)}50%{transform:rotate(90deg)}}
+  #rotate b{font-size:23px;color:#ffd79a;text-shadow:0 2px 0 #6b3d12}
+  #rotate span{font-size:14px;color:#d8c6a8;max-width:320px;line-height:1.8}
+
   @media (orientation:portrait){
-    #speedo{left:12px;bottom:128px;width:60px;height:60px}
-    #btnGas{width:96px;height:96px;bottom:30px}
-    #btnBrake{right:122px;width:76px;height:76px;bottom:30px}
-    #btnLeft,#btnRight{width:74px;height:74px;bottom:30px}
-    #btnRev{width:96px;height:58px;bottom:134px}
-    #btnRight{left:104px}
-    #arrowWrap{top:104px;width:56px;height:56px}
-    #arrow{width:40px;height:40px}
-    #distLbl{top:162px;width:56px}
+    #rotate{display:flex}
+  }
+
+  /* ---------- landscape (the intended orientation) ---------- */
+  @media (orientation:landscape){
+    #start{gap:8px;padding:10px 18px}
+    #start h1{font-size:clamp(20px,5.2vh,34px)}
+    #start p{font-size:clamp(11px,2.6vh,14px)}
+    .how{font-size:clamp(11px,2.8vh,14px);line-height:1.55;padding:7px 14px;max-width:min(660px,80vw)}
+    #startBtn{padding:11px 34px;font-size:clamp(15px,3.4vh,19px)}
+    .credit{font-size:9px;bottom:4px}
+    #fpsBox{top:6px;left:6px;padding:3px 7px;font-size:10px}
+    #money{top:6px;padding:3px 10px;font-size:12px}
+    #order{top:6px;right:6px;padding:6px 9px;min-width:148px;max-width:36vw}
+    #order .lbl{font-size:9px}
+    #order .big{font-size:clamp(12px,3vh,16px)}
+    #order .sub{font-size:10px}
+    #arrowWrap{top:50%;right:10px;width:52px;height:52px;transform:translateY(-50%)}
+    #arrow{width:36px;height:36px}
+    #distLbl{top:calc(50% + 32px);right:10px;width:52px;font-size:10px}
+    #speedo{bottom:8px;left:50%;transform:translateX(-50%);padding:4px 10px;min-width:56px}
+    #speedo b{font-size:17px}
+    #btnGas{right:14px;bottom:14px;width:78px;height:78px;font-size:15px}
+    #btnBrake{right:100px;bottom:14px;width:62px;height:62px;font-size:13px}
+    #btnRev{right:14px;bottom:98px;width:78px;height:46px;font-size:13px}
+    #btnLeft{left:14px;bottom:14px;width:62px;height:62px;font-size:22px}
+    #btnRight{left:86px;bottom:14px;width:62px;height:62px;font-size:22px}
+    #btnAct{bottom:72px;top:auto;padding:9px 22px;font-size:13px;border-radius:12px}
+    #line{bottom:112px;font-size:clamp(11px,2.8vh,14px);max-width:70vw;padding:6px 12px}
+    #toast{font-size:clamp(16px,4vh,22px)}
   }
 </style>
 </head>
 <body>
 <div id="app"></div>
+
+<div id="rotate">
+  <div class="ph"></div>
+  <b>لف الموبايل</b>
+  <span>اللعبة بالعرض. خلي الموبايل بالعرض عشان تلعب صح وتشوف الطريق كله.</span>
+</div>
 
 <div id="start">
   <h1>مندوب المدينة</h1>
@@ -1071,7 +1107,67 @@ function bonesOf(root) {
   return out;
 }
 
-function spawnRider(assets, { x = 0, y = 0, z = 0, yaw = 0, mode = 'walk', phase = 0.5 } = {}) {
+// --- two-bone IK, used to plant hands on the grips and feet on the pegs
+const V3 = THREE.Vector3, QT = THREE.Quaternion;
+
+function applyWorldQuat(bone, qWorld) {
+  bone.parent.updateWorldMatrix(true, false);
+  const pq = bone.parent.getWorldQuaternion(new QT());
+  const local = pq.clone().invert().multiply(qWorld).multiply(pq);
+  bone.quaternion.premultiply(local).normalize();
+}
+
+function solveTwoBone(a, b, endBone, target, pole) {
+  const av = a.getWorldPosition(new V3());
+  const bv = b.getWorldPosition(new V3());
+  const cv = endBone.getWorldPosition(new V3());
+  const L1 = av.distanceTo(bv), L2 = bv.distanceTo(cv);
+  const toT = target.clone().sub(av);
+  let d = toT.length();
+  d = Math.min((L1 + L2) * 0.995, Math.max(Math.abs(L1 - L2) * 1.05 + 1e-4, d));
+  const dir = toT.clone().normalize();
+  const proj = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, L1 * L1 - proj * proj));
+  const perp = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir)));
+  if (perp.lengthSq() < 1e-6) perp.set(0, 1, 0);
+  perp.normalize();
+  const elbow = av.clone().add(dir.clone().multiplyScalar(proj)).add(perp.clone().multiplyScalar(h));
+  const q1 = new QT().setFromUnitVectors(bv.clone().sub(av).normalize(), elbow.clone().sub(av).normalize());
+  applyWorldQuat(a, q1); a.updateMatrixWorld(true);
+  const bv2 = b.getWorldPosition(new V3());
+  const cv2 = endBone.getWorldPosition(new V3());
+  const tgt = av.clone().add(dir.clone().multiplyScalar(d));
+  const q2 = new QT().setFromUnitVectors(cv2.clone().sub(bv2).normalize(), tgt.clone().sub(bv2).normalize());
+  applyWorldQuat(b, q2); b.updateMatrixWorld(true);
+}
+
+// Fit the rider to the bike: spine lean, hands onto the grips, feet onto the pegs,
+// knees pushed out and forward so the thighs clear the tank.
+// All targets are in bike space; the rider root is parentless while this runs, so
+// bone world positions are already bike-space.
+function fitToBike(inner, fit) {
+  const bones = bonesOf(inner);
+  const get = (n) => Object.keys(bones).find((k) => bare(k) === n);
+  inner.updateMatrixWorld(true);
+  const sp = bones[get('Spine')];
+  if (sp && fit.lean) { sp.rotateX(fit.lean); inner.updateMatrixWorld(true); }
+  for (const side of ['Left', 'Right']) {
+    const s = side === 'Left' ? 1 : -1;   // this rig's Left bones sit on +x
+    const arm = bones[get(side + 'Arm')], fore = bones[get(side + 'ForeArm')], hand = bones[get(side + 'Hand')];
+    if (arm && fore && hand) {
+      const grip = new V3(fit.grip[0] * s, fit.grip[1], fit.grip[2]);
+      solveTwoBone(arm, fore, hand, grip, new V3(s * 0.55, -0.75, -0.35));
+    }
+    const up = bones[get(side + 'UpLeg')], low = bones[get(side + 'Leg')], foot = bones[get(side + 'Foot')];
+    if (up && low && foot) {
+      const peg = new V3(fit.peg[0] * s, fit.peg[1], fit.peg[2]);
+      solveTwoBone(up, low, foot, peg, new V3(s * 0.75, 0.25, fit.kneeForward == null ? 0.85 : fit.kneeForward));
+    }
+  }
+  inner.updateMatrixWorld(true);
+}
+
+function spawnRider(assets, { x = 0, y = 0, z = 0, yaw = 0, mode = 'walk', phase = 0.5, fit = null } = {}) {
   const root = new THREE.Group();
   const inner = skeletonClone(assets.scene);
   const k = 1.78 / assets.height;
@@ -1098,34 +1194,34 @@ function spawnRider(assets, { x = 0, y = 0, z = 0, yaw = 0, mode = 'walk', phase
   const walkA = mixer.clipAction(walkClip); walkA.play();
   const driveA = mixer.clipAction(driveClip); driveA.play();
   driveA.paused = true; driveA.time = phase * driveClip.duration;
-  // fitted to this bike: legs straddle the tank, hands on the grips
-  const poses = [
-    ['LeftUpLeg', 'z', 0.12], ['RightUpLeg', 'z', -0.12],
-    ['LeftLeg', 'x', 0.12], ['RightLeg', 'x', 0.12],
-    ['LeftArm', 'z', -0.3], ['RightArm', 'z', 0.3],
-  ].map(([n, ax, a]) => {
-    const key = Object.keys(bonesOf(inner)).find((k) => bare(k) === n);
-    return key ? { bone: bonesOf(inner)[key], q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(ax === 'x' ? 1 : 0, ax === 'y' ? 1 : 0, ax === 'z' ? 1 : 0), a) } : null;
-  }).filter(Boolean);
-  const baseQ = new Map();
-  const snapBase = () => { for (const p of poses) baseQ.set(p.bone, p.bone.quaternion.clone()); };
-  const applyPose = () => { for (const p of poses) { const b = baseQ.get(p.bone); if (b) p.bone.quaternion.copy(b).multiply(p.q); } };
+
+  // baked seated pose: everything the mixer writes is replaced by these local quats
+  let baked = null;
+  const bake = () => {
+    if (!fit) return;
+    fitToBike(inner, fit);
+    const list = [];
+    inner.traverse((o) => { if (o.isBone) list.push([o, o.quaternion.clone()]); });
+    baked = list;
+  };
+  const applyBaked = () => { if (baked) for (const [b, q] of baked) b.quaternion.copy(q); };
 
   const setMode = (m) => {
     const walking = m === 'walk';
     walkA.setEffectiveWeight(walking ? 1 : 0);
     driveA.setEffectiveWeight(walking ? 0 : 1);
+    if (!walking && baked) applyBaked();
   };
-  setMode(mode);
   mixer.update(0);
-  if (mode === 'drive') { snapBase(); applyPose(); }
+  if (mode !== 'walk') bake();
+  setMode(mode);
 
   return {
-    root, inner, mixer, mode,
+    root, inner, mixer, mode, bones: () => bonesOf(inner),
     setMode,
     setPos(nx, ny, nz) { root.position.set(nx, ny, nz); },
     setYaw(a) { root.rotation.y = a; },
-    update(dt) { mixer.update(dt); if (mode !== 'walk') applyPose(); },
+    update(dt) { mixer.update(dt); if (mode !== 'walk') applyBaked(); },
   };
 }
 
@@ -1167,7 +1263,10 @@ async function createBike(models, riderAssets) {
   g.add(headLight);
 
   // rider sitting on the seat
-  const rider = spawnRider(riderAssets, { x: 0, y: -0.04, z: -0.18, yaw: 0, mode: 'drive' });
+  const rider = spawnRider(riderAssets, {
+    x: 0, y: -0.04, z: -0.11, yaw: 0, mode: 'drive',
+    fit: { lean: 0.62, grip: [0.14, 1.00, 0.45], peg: [0.22, 0.40, 0.03], kneeForward: 0.55 },
+  });
   g.add(rider.root);
 
   return {
@@ -1961,8 +2060,21 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
 });
+// landscape is the intended orientation: go fullscreen and lock it where the browser allows
+async function goLandscape() {
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    }
+  } catch (e) { /* desktop or iOS: fullscreen refused, layout still works */ }
+  try {
+    if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape');
+  } catch (e) { /* lock unsupported (iOS Safari): the rotate prompt covers portrait */ }
+}
+
 $('startBtn').addEventListener('pointerdown', (e) => {
   e.preventDefault();
+  goLandscape();
   $('start').classList.add('gone');
   $('hud').classList.add('on');
   S.running = true;
@@ -1980,6 +2092,26 @@ window.__game = {
     if (!S.order) newOrder();
     snapCamera();
     say('accept');
+  },
+  fitInfo() {
+    if (!bike || !bike.rider) return null;
+    const B = bike.rider.bones(); const bare = (n) => n.replace(/^mixamorig:?/i, '');
+    const m = {}; for (const k in B) m[bare(k)] = B[k];
+    const inv = new THREE.Matrix4().copy(bike.group.matrixWorld).invert();
+    const p = (n) => (m[n] ? m[n].getWorldPosition(new THREE.Vector3()).applyMatrix4(inv).toArray().map(x => +x.toFixed(3)) : null);
+    const d = (a, c) => (m[a] && m[c] ? +m[a].getWorldPosition(new THREE.Vector3()).distanceTo(m[c].getWorldPosition(new THREE.Vector3())).toFixed(3) : null);
+    return { hips: p('Hips'), handL: p('LeftHand'), handR: p('RightHand'), footL: p('LeftFoot'), footR: p('RightFoot'), kneeL: p('LeftLeg'), kneeR: p('RightLeg'),
+      shoulderL: p('LeftArm'), shoulderR: p('RightArm'), spine: p('Spine'),
+      armLen: [d('LeftArm','LeftForeArm'), d('LeftForeArm','LeftHand')],
+      legLen: [d('LeftUpLeg','LeftLeg'), d('LeftLeg','LeftFoot')],
+      bar: (() => {
+        const st = bike.model.getObjectByName('motorcycle_steering');
+        if (!st) return null;
+        const box = new THREE.Box3().setFromObject(st).applyMatrix4(inv);
+        let widest = null;
+        st.traverse((o) => { if (o.isMesh && !widest) widest = o; });
+        return { min: box.min.toArray().map(n => +n.toFixed(2)), max: box.max.toArray().map(n => +n.toFixed(2)) };
+      })() };
   },
   stats() { return { draws: renderer.info.render.calls, tris: renderer.info.render.triangles, fps: S.fps, money: S.money, delivered: S.delivered }; },
   state() { return { ...S, order: S.order && { rest: S.order.rest.name, addr: S.order.addr.label, stage: S.stage, timeLeft: +S.order.timeLeft.toFixed(1) } }; },
@@ -2012,6 +2144,20 @@ window.__game = {
       const p = window.__josh.root.position;
       const c = new THREE.Vector3(p.x + 2.2, 1.35, p.z + 2.6);
       return aim(c, new THREE.Vector3(p.x, 1.0, p.z), 42);
+    }
+    if (kind === 'seat') {
+      S.paused = true; S.frozenCam = true; S.speed = 0; S.steer = 0;
+      placeBike();
+      const rx = Math.cos(S.heading), rz = Math.sin(S.heading), f = forward();
+      return aim(new THREE.Vector3(S.x + rx * 2.3 + f.x * 0.1, 1.2, S.z + rz * 2.3 + f.z * 0.1),
+        new THREE.Vector3(S.x + f.x * 0.05, 0.92, S.z + f.z * 0.05), 34);
+    }
+    if (kind === 'seatfront') {
+      S.paused = true; S.frozenCam = true; S.speed = 0; S.steer = 0;
+      placeBike();
+      const f = forward();
+      return aim(new THREE.Vector3(S.x + f.x * 2.2, 1.15, S.z + f.z * 2.2),
+        new THREE.Vector3(S.x, 0.9, S.z), 34);
     }
     if (kind === 'bike') {
       S.paused = true; S.frozenCam = true;
